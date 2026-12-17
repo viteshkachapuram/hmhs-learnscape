@@ -4,6 +4,22 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { buildSeedData } from './data/seed.mjs';
+import {
+  isSupabaseConfigured,
+  supaReadAll,
+  supaUpdateMeta,
+  supaUpdateExperience,
+  supaCreateRoom,
+  supaUpdateRoom,
+  supaDeleteRoom,
+  supaCreateProject,
+  supaUpdateProject,
+  supaDeleteProject,
+  supaAssignPendingStudent,
+  supaDeletePendingStudent,
+  supaAppendChangelog,
+  supaUploadMedia
+} from './supabase/store.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -19,22 +35,32 @@ const AUTH_FILE = path.join(DATA_DIR, 'admin-auth.json');
 const PORT = Number(process.env.PORT || 3000);
 const LOCKED_FOOTER_CREDIT = 'Designed & Developed by Vitesh';
 
-function verifyAdminPasskey(passkey) {
-  if (typeof passkey !== 'string' || !passkey) return false;
-  let record = null;
+function getSessionSecret() {
+  if (process.env.LEARNSCAPE_SESSION_SECRET) return process.env.LEARNSCAPE_SESSION_SECRET;
+  const rec = getAdminAuthRecord();
+  return rec?.hash || crypto.randomBytes(32).toString('hex');
+}
+
+function getAdminAuthRecord() {
   if (process.env.LEARNSCAPE_ADMIN_HASH) {
     try {
-      record = JSON.parse(process.env.LEARNSCAPE_ADMIN_HASH);
+      return JSON.parse(process.env.LEARNSCAPE_ADMIN_HASH);
     } catch {
-      return false;
+      return null;
     }
   } else if (fs.existsSync(AUTH_FILE)) {
     try {
-      record = JSON.parse(fs.readFileSync(AUTH_FILE, 'utf8'));
+      return JSON.parse(fs.readFileSync(AUTH_FILE, 'utf8'));
     } catch {
-      return false;
+      return null;
     }
   }
+  return null;
+}
+
+function verifyAdminPasskey(passkey) {
+  if (typeof passkey !== 'string' || !passkey) return false;
+  const record = getAdminAuthRecord();
   if (!record || record.algorithm !== 'argon2id' || !record.salt || !record.hash) {
     return false;
   }
@@ -49,6 +75,28 @@ function verifyAdminPasskey(passkey) {
   const expected = Buffer.from(record.hash, 'hex');
   if (candidate.length !== expected.length) return false;
   return crypto.timingSafeEqual(candidate, expected);
+}
+
+function createSessionToken() {
+  const exp = Date.now() + 12 * 60 * 60 * 1000;
+  const payload = Buffer.from(JSON.stringify({ role: 'admin', exp })).toString('base64url');
+  const sig = crypto.createHmac('sha256', getSessionSecret()).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifySessionToken(token) {
+  if (!token || !token.includes('.')) return false;
+  const [payload, sig] = token.split('.');
+  const expectedSig = crypto.createHmac('sha256', getSessionSecret()).update(payload).digest('base64url');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expectedSig);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    return parsed.role === 'admin' && Date.now() <= parsed.exp;
+  } catch {
+    return false;
+  }
 }
 
 const IS_VERCEL = Boolean(process.env.VERCEL);
@@ -122,15 +170,7 @@ function parseCookies(req) {
 
 function isAuthenticated(req) {
   const cookies = parseCookies(req);
-  const token = cookies.learnscape_session;
-  if (!token) return false;
-  const session = sessions.get(token);
-  if (!session) return false;
-  if (Date.now() > session.expiresAt) {
-    sessions.delete(token);
-    return false;
-  }
-  return true;
+  return verifySessionToken(cookies.learnscape_session);
 }
 
 function sendJson(res, status, payload, extraHeaders = {}) {
@@ -197,6 +237,10 @@ export async function handleRequest(req, res) {
   try {
     // Public read-only API
     if (req.method === 'GET' && pathname === '/api/exhibition') {
+      if (isSupabaseConfigured()) {
+        const data = await supaReadAll(false);
+        return sendJson(res, 200, data);
+      }
       const data = readData();
       return sendJson(res, 200, {
         meta: data.meta,
@@ -216,8 +260,7 @@ export async function handleRequest(req, res) {
       if (!verifyAdminPasskey(password)) {
         return sendJson(res, 401, { error: 'Invalid administrator password.' });
       }
-      const token = crypto.randomBytes(24).toString('hex');
-      sessions.set(token, { expiresAt: Date.now() + 12 * 60 * 60 * 1000 });
+      const token = createSessionToken();
       return sendJson(
         res,
         200,
@@ -229,8 +272,6 @@ export async function handleRequest(req, res) {
     }
 
     if (req.method === 'POST' && pathname === '/api/auth/logout') {
-      const cookies = parseCookies(req);
-      if (cookies.learnscape_session) sessions.delete(cookies.learnscape_session);
       return sendJson(
         res,
         200,
@@ -246,6 +287,10 @@ export async function handleRequest(req, res) {
       }
 
       if (req.method === 'GET' && pathname === '/api/admin/exhibition') {
+        if (isSupabaseConfigured()) {
+          const data = await supaReadAll(true);
+          return sendJson(res, 200, data);
+        }
         const data = readData();
         const clFile = fs.existsSync(RUNTIME_CHANGELOG_FILE) ? RUNTIME_CHANGELOG_FILE : CHANGELOG_FILE;
         const changelog = fs.existsSync(clFile) ? JSON.parse(fs.readFileSync(clFile, 'utf8')) : [];
@@ -254,6 +299,11 @@ export async function handleRequest(req, res) {
 
       if (req.method === 'PUT' && pathname === '/api/admin/meta') {
         const body = await readBody(req);
+        if (isSupabaseConfigured()) {
+          const meta = await supaUpdateMeta(body);
+          await supaAppendChangelog('UPDATE_META', 'Updated site settings, vision, belief, or event details.');
+          return sendJson(res, 200, { meta });
+        }
         const data = readData();
         const allowed = ['title', 'tagline', 'schoolName', 'eventDate', 'eventTime', 'vision', 'belief', 'schoolLogo'];
         for (const key of allowed) {
@@ -267,6 +317,12 @@ export async function handleRequest(req, res) {
       if (req.method === 'PUT' && pathname.startsWith('/api/admin/experiences/')) {
         const id = pathname.split('/').pop();
         const body = await readBody(req);
+        if (isSupabaseConfigured()) {
+          const exp = await supaUpdateExperience(id, body);
+          if (!exp) return sendJson(res, 404, { error: 'Experience not found.' });
+          await supaAppendChangelog('UPDATE_EXPERIENCE', `Updated experience "${exp.name}".`);
+          return sendJson(res, 200, { experience: exp });
+        }
         const data = readData();
         const exp = data.experiences.find((e) => e.id === id);
         if (!exp) return sendJson(res, 404, { error: 'Experience not found.' });
@@ -280,7 +336,6 @@ export async function handleRequest(req, res) {
 
       if (req.method === 'POST' && pathname === '/api/admin/rooms') {
         const body = await readBody(req);
-        const data = readData();
         const room = {
           id: `room-${crypto.randomBytes(4).toString('hex')}`,
           number: String(body.number || 'Pending confirmation'),
@@ -289,6 +344,12 @@ export async function handleRequest(req, res) {
           subject: String(body.subject || ''),
           notes: String(body.notes || '')
         };
+        if (isSupabaseConfigured()) {
+          const created = await supaCreateRoom(room);
+          await supaAppendChangelog('CREATE_ROOM', `Added room ${created.number} (${created.name}).`);
+          return sendJson(res, 201, { room: created });
+        }
+        const data = readData();
         data.rooms.push(room);
         writeData(data);
         appendChangelog('CREATE_ROOM', `Added room ${room.number} (${room.name}).`);
@@ -298,6 +359,12 @@ export async function handleRequest(req, res) {
       if (req.method === 'PUT' && pathname.startsWith('/api/admin/rooms/')) {
         const id = pathname.split('/').pop();
         const body = await readBody(req);
+        if (isSupabaseConfigured()) {
+          const room = await supaUpdateRoom(id, body);
+          if (!room) return sendJson(res, 404, { error: 'Room not found.' });
+          await supaAppendChangelog('UPDATE_ROOM', `Updated room ${room.number} (${room.name}).`);
+          return sendJson(res, 200, { room });
+        }
         const data = readData();
         const room = data.rooms.find((r) => r.id === id);
         if (!room) return sendJson(res, 404, { error: 'Room not found.' });
@@ -311,6 +378,12 @@ export async function handleRequest(req, res) {
 
       if (req.method === 'DELETE' && pathname.startsWith('/api/admin/rooms/')) {
         const id = pathname.split('/').pop();
+        if (isSupabaseConfigured()) {
+          const removed = await supaDeleteRoom(id);
+          if (!removed) return sendJson(res, 404, { error: 'Room not found.' });
+          await supaAppendChangelog('DELETE_ROOM', `Deleted room ${removed.number} (${removed.name}).`);
+          return sendJson(res, 200, { ok: true });
+        }
         const data = readData();
         const idx = data.rooms.findIndex((r) => r.id === id);
         if (idx === -1) return sendJson(res, 404, { error: 'Room not found.' });
@@ -322,7 +395,6 @@ export async function handleRequest(req, res) {
 
       if (req.method === 'POST' && pathname === '/api/admin/projects') {
         const body = await readBody(req);
-        const data = readData();
         const project = {
           id: `proj-${crypto.randomBytes(5).toString('hex')}`,
           experienceId: String(body.experienceId || 'steam'),
@@ -333,6 +405,7 @@ export async function handleRequest(req, res) {
           grade: String(body.grade || 'Not provided'),
           section: String(body.section || ''),
           room: String(body.room || 'Pending confirmation'),
+          preparationTime: String(body.preparationTime || ''),
           students: Array.isArray(body.students) ? body.students : [],
           studentsStatus: String(body.studentsStatus || (body.students?.length ? 'Confirmed' : 'Not provided')),
           description: String(body.description || 'Not provided'),
@@ -344,6 +417,12 @@ export async function handleRequest(req, res) {
           imageCredit: String(body.imageCredit || ''),
           notes: String(body.notes || '')
         };
+        if (isSupabaseConfigured()) {
+          const created = await supaCreateProject(project);
+          await supaAppendChangelog('CREATE_PROJECT', `Created project "${created.title}" (${created.subject}).`);
+          return sendJson(res, 201, { project: created });
+        }
+        const data = readData();
         data.projects.push(project);
         writeData(data);
         appendChangelog('CREATE_PROJECT', `Created project "${project.title}" (${project.subject}).`);
@@ -353,12 +432,18 @@ export async function handleRequest(req, res) {
       if (req.method === 'PUT' && pathname.startsWith('/api/admin/projects/')) {
         const id = pathname.split('/').pop();
         const body = await readBody(req);
+        if (isSupabaseConfigured()) {
+          const project = await supaUpdateProject(id, body);
+          if (!project) return sendJson(res, 404, { error: 'Project not found.' });
+          await supaAppendChangelog('UPDATE_PROJECT', `Updated project "${project.title}".`);
+          return sendJson(res, 200, { project });
+        }
         const data = readData();
         const project = data.projects.find((p) => p.id === id);
         if (!project) return sendJson(res, 404, { error: 'Project not found.' });
         const stringFields = [
           'experienceId', 'subject', 'subCategory', 'theme', 'title', 'grade',
-          'section', 'room', 'studentsStatus', 'description', 'resources',
+          'section', 'room', 'preparationTime', 'studentsStatus', 'description', 'resources',
           'takeaway', 'status', 'image', 'imageType', 'imageCredit', 'notes'
         ];
         for (const key of stringFields) {
@@ -378,6 +463,12 @@ export async function handleRequest(req, res) {
 
       if (req.method === 'DELETE' && pathname.startsWith('/api/admin/projects/')) {
         const id = pathname.split('/').pop();
+        if (isSupabaseConfigured()) {
+          const removed = await supaDeleteProject(id);
+          if (!removed) return sendJson(res, 404, { error: 'Project not found.' });
+          await supaAppendChangelog('DELETE_PROJECT', `Deleted project "${removed.title}".`);
+          return sendJson(res, 200, { ok: true });
+        }
         const data = readData();
         const idx = data.projects.findIndex((p) => p.id === id);
         if (idx === -1) return sendJson(res, 404, { error: 'Project not found.' });
@@ -391,6 +482,12 @@ export async function handleRequest(req, res) {
         const parts = pathname.split('/');
         const studentId = parts[parts.length - 2];
         const { projectId } = await readBody(req);
+        if (isSupabaseConfigured()) {
+          const result = await supaAssignPendingStudent(studentId, projectId);
+          if (result.error) return sendJson(res, result.status || 400, { error: result.error });
+          await supaAppendChangelog('ASSIGN_STUDENT', `Assigned ${result.studentName} to "${result.project.title}".`);
+          return sendJson(res, 200, { project: result.project });
+        }
         const data = readData();
         const sIdx = data.pendingStudents.findIndex((s) => s.id === studentId);
         if (sIdx === -1) return sendJson(res, 404, { error: 'Pending student not found.' });
@@ -406,6 +503,12 @@ export async function handleRequest(req, res) {
 
       if (req.method === 'DELETE' && pathname.startsWith('/api/admin/pending-students/')) {
         const id = pathname.split('/').pop();
+        if (isSupabaseConfigured()) {
+          const removed = await supaDeletePendingStudent(id);
+          if (!removed) return sendJson(res, 404, { error: 'Pending student not found.' });
+          await supaAppendChangelog('DELETE_PENDING_STUDENT', `Removed pending student ${removed.name}.`);
+          return sendJson(res, 200, { ok: true });
+        }
         const data = readData();
         const idx = data.pendingStudents.findIndex((s) => s.id === id);
         if (idx === -1) return sendJson(res, 404, { error: 'Pending student not found.' });
@@ -417,12 +520,20 @@ export async function handleRequest(req, res) {
 
       if (req.method === 'POST' && pathname === '/api/admin/upload') {
         const { target, filename, dataUrl } = await readBody(req);
-        const folder = target === 'assets' ? ASSETS_DIR : IMAGES_DIR;
-        const urlPrefix = target === 'assets' ? '/assets/' : '/images/';
         const match = /^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/.exec(dataUrl || '');
         if (!match) return sendJson(res, 400, { error: 'Invalid image data URL.' });
         const safeName = `${Date.now()}-${path.basename(filename || 'upload.png').replace(/[^a-zA-Z0-9._-]/g, '_')}`;
-        fs.writeFileSync(path.join(folder, safeName), Buffer.from(match[2], 'base64'));
+        const buffer = Buffer.from(match[2], 'base64');
+
+        if (isSupabaseConfigured()) {
+          const publicUrl = await supaUploadMedia(target, safeName, match[1], buffer);
+          await supaAppendChangelog('UPLOAD_MEDIA', `Uploaded ${publicUrl} to Supabase Storage.`);
+          return sendJson(res, 201, { url: publicUrl });
+        }
+
+        const folder = target === 'assets' ? ASSETS_DIR : IMAGES_DIR;
+        const urlPrefix = target === 'assets' ? '/assets/' : '/images/';
+        fs.writeFileSync(path.join(folder, safeName), buffer);
         appendChangelog('UPLOAD_MEDIA', `Uploaded ${urlPrefix}${safeName}.`);
         return sendJson(res, 201, { url: `${urlPrefix}${safeName}` });
       }
