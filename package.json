@@ -1,0 +1,11 @@
+{
+  "name": "hmhs-learnscape",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
+  "scripts": {
+    "start": "node app/server.mjs"
+  }
+}

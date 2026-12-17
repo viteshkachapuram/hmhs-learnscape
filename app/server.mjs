@@ -51,16 +51,21 @@ function verifyAdminPasskey(passkey) {
   return crypto.timingSafeEqual(candidate, expected);
 }
 
-// Ensure directories and data files exist
-fs.mkdirSync(IMAGES_DIR, { recursive: true });
-fs.mkdirSync(ASSETS_DIR, { recursive: true });
-fs.mkdirSync(DATA_DIR, { recursive: true });
+const IS_VERCEL = Boolean(process.env.VERCEL);
+const RUNTIME_DATA_FILE = IS_VERCEL ? '/tmp/learnscape-exhibition.json' : DATA_FILE;
+const RUNTIME_CHANGELOG_FILE = IS_VERCEL ? '/tmp/learnscape-changelog.json' : CHANGELOG_FILE;
 
-if (!fs.existsSync(DATA_FILE)) {
-  fs.writeFileSync(DATA_FILE, JSON.stringify(buildSeedData(), null, 2), 'utf8');
-}
-if (!fs.existsSync(CHANGELOG_FILE)) {
-  fs.writeFileSync(CHANGELOG_FILE, JSON.stringify([], null, 2), 'utf8');
+// Ensure directories and data files exist locally
+if (!IS_VERCEL) {
+  fs.mkdirSync(IMAGES_DIR, { recursive: true });
+  fs.mkdirSync(ASSETS_DIR, { recursive: true });
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  if (!fs.existsSync(DATA_FILE)) {
+    fs.writeFileSync(DATA_FILE, JSON.stringify(buildSeedData(), null, 2), 'utf8');
+  }
+  if (!fs.existsSync(CHANGELOG_FILE)) {
+    fs.writeFileSync(CHANGELOG_FILE, JSON.stringify([], null, 2), 'utf8');
+  }
 }
 
 const sessions = new Map();
@@ -81,24 +86,28 @@ const MIME_TYPES = {
 };
 
 function readData() {
+  if (IS_VERCEL && fs.existsSync(RUNTIME_DATA_FILE)) {
+    return JSON.parse(fs.readFileSync(RUNTIME_DATA_FILE, 'utf8'));
+  }
   return JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
 }
 
 function writeData(data) {
   data.meta.footerCredit = LOCKED_FOOTER_CREDIT;
   data.meta.lastUpdated = new Date().toISOString();
-  fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2), 'utf8');
+  fs.writeFileSync(RUNTIME_DATA_FILE, JSON.stringify(data, null, 2), 'utf8');
 }
 
 function appendChangelog(action, summary) {
-  const log = JSON.parse(fs.readFileSync(CHANGELOG_FILE, 'utf8'));
+  const sourceFile = fs.existsSync(RUNTIME_CHANGELOG_FILE) ? RUNTIME_CHANGELOG_FILE : CHANGELOG_FILE;
+  const log = fs.existsSync(sourceFile) ? JSON.parse(fs.readFileSync(sourceFile, 'utf8')) : [];
   log.unshift({
     id: crypto.randomUUID(),
     timestamp: new Date().toISOString(),
     action,
     summary
   });
-  fs.writeFileSync(CHANGELOG_FILE, JSON.stringify(log.slice(0, 200), null, 2), 'utf8');
+  fs.writeFileSync(RUNTIME_CHANGELOG_FILE, JSON.stringify(log.slice(0, 200), null, 2), 'utf8');
 }
 
 function parseCookies(req) {
@@ -181,7 +190,7 @@ function serveStaticFile(res, baseDir, relPath) {
   fs.createReadStream(fullPath).pipe(res);
 }
 
-const server = http.createServer(async (req, res) => {
+export async function handleRequest(req, res) {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const pathname = decodeURIComponent(url.pathname);
 
@@ -238,7 +247,8 @@ const server = http.createServer(async (req, res) => {
 
       if (req.method === 'GET' && pathname === '/api/admin/exhibition') {
         const data = readData();
-        const changelog = JSON.parse(fs.readFileSync(CHANGELOG_FILE, 'utf8'));
+        const clFile = fs.existsSync(RUNTIME_CHANGELOG_FILE) ? RUNTIME_CHANGELOG_FILE : CHANGELOG_FILE;
+        const changelog = fs.existsSync(clFile) ? JSON.parse(fs.readFileSync(clFile, 'utf8')) : [];
         return sendJson(res, 200, { ...data, changelog });
       }
 
@@ -443,8 +453,11 @@ const server = http.createServer(async (req, res) => {
   } catch (err) {
     return sendJson(res, 500, { error: err.message || 'Internal server error' });
   }
-});
+}
 
-server.listen(PORT, () => {
-  console.log(`LEARNSCAPE server running at http://localhost:${PORT}`);
-});
+if (!process.env.VERCEL && process.argv[1] === fileURLToPath(import.meta.url)) {
+  const server = http.createServer(handleRequest);
+  server.listen(PORT, () => {
+    console.log(`LEARNSCAPE server running at http://localhost:${PORT}`);
+  });
+}
