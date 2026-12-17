@@ -1,0 +1,4 @@
+data/admin-auth.json
+data/changelog.json
+.env
+node_modules/

@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LEARNSCAPE — A Journey of Discovery | HMHS</title>
+  <meta name="description" content="Digital exhibition guide for Hi-Tech Modern High School's LEARNSCAPE exhibition on 19 December 2026." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Playfair+Display:ital,wght@0,400..900;1,400..900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="welcome-overlay" class="welcome-overlay" role="dialog" aria-modal="true" aria-label="Welcome to LEARNSCAPE">
+    <div class="welcome-glow" aria-hidden="true"></div>
+    <div class="welcome-content">
+      <img id="welcome-logo" src="/assets/School%20LOGO.jpg" class="welcome-logo" alt="Hi-Tech Modern High School Logo" />
+      <p class="welcome-presents">HI-TECH MODERN HIGH SCHOOL PRESENTS</p>
+      <p class="welcome-to">WELCOME TO</p>
+      <h1 class="welcome-title">LEARNSCAPE</h1>
+      <p class="welcome-tagline">A JOURNEY OF DISCOVERY</p>
+      <p class="welcome-motto">Explore. Experience. Learn.</p>
+      <p class="welcome-credit">Designed &amp; Developed by Vitesh</p>
+    </div>
+    <div class="welcome-actions">
+      <button id="skip-welcome-btn" class="welcome-skip-btn" type="button">Skip Animation →</button>
+    </div>
+  </div>
+  <script>
+    try {
+      if (sessionStorage.getItem('learnscape_welcome_v2_seen') === '1') {
+        document.getElementById('welcome-overlay').classList.add('hidden');
+      }
+    } catch (e) {}
+  </script>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a href="#/" class="brand" aria-label="LEARNSCAPE Home">
+        <img id="header-logo" class="brand-logo hidden" alt="HMHS Logo" />
+        <div class="brand-text">
+          <span class="brand-title">LEARNSCAPE</span>
+          <span class="brand-sub">HMHS Exhibition Guide</span>
+        </div>
+      </a>
+      <nav class="header-nav" aria-label="Primary Navigation">
+        <a href="#/" class="nav-link" data-nav="home">Explore</a>
+        <a href="#/rooms" class="nav-link" data-nav="rooms">Rooms</a>
+        <a href="#/search" class="nav-link" data-nav="search">Search</a>
+        <a href="/admin" class="nav-link nav-admin">Admin</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="app-root" class="main-content">
+    <div class="container loading-state">
+      <p>Loading exhibition guide…</p>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-meta">
+        <p class="footer-school" id="footer-school">Hi-Tech Modern High School (HMHS)</p>
+        <p class="footer-event" id="footer-event">19 December 2026 · 9:00 AM–12:30 PM</p>
+      </div>
+      <div class="footer-links">
+        <a href="#/">Experiences</a>
+        <a href="#/rooms">Room Directory</a>
+        <a href="#/search">Search</a>
+        <a href="/admin">Admin Dashboard</a>
+      </div>
+      <p class="footer-credit">Designed &amp; Developed by Vitesh</p>
+    </div>
+  </footer>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
